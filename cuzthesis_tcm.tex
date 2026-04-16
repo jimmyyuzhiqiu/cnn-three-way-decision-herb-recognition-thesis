@@ -1,0 +1,32 @@
+% !TEX program = xelatex
+% !TEX options = -synctex=1 -interaction=nonstopmode -shell-escape -file-line-error "%DOC%"
+% !BIB program = bibtex
+\documentclass[singlesided,cuzhdr]{styles/cuzthesis}%
+
+\usepackage[super,list,table,tikz]{styles/artratex}
+\usepackage{styles/artracom}
+
+\begin{document}
+
+\input{src/common/tcm_initialization}
+
+\plainmatter
+\maketitle
+\makedeclaration
+
+\nofootermatter
+\input{src/tcm_thesis/frontmatter/abstracts}
+\tableofcontents
+
+\mainmatter
+\input{src/tcm_thesis/mainmatter/mainbody}
+
+\intotoc{\bibname}
+\bibliography{bibliography/references}
+
+\input{src/tcm_thesis/backmatter/acknowledgement}
+
+\appendix
+\input{src/tcm_thesis/backmatter/appendices}
+
+\end{document}

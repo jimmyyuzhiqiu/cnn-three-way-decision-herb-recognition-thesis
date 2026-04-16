@@ -1,0 +1,301 @@
+\begin{cuzchapter}{实验与结果分析}{chap:tcm-experiments}
+
+	\section{数据集与预处理}
+
+	本章实验使用的 Dataset\_1 与 Dataset\_2
+	均基于公开数据集
+	NB-TCM-CHM（Ningbo Traditional Chinese Medicine Chinese Herb Medicine）
+	整理而成\citep{nbtcmchm2024dataset}。
+	本文在原始图像基础上按背景场景进行本地清洗与重组，
+	形成后续实验使用的两个子集。
+	Dataset\_1 为有背景中药材图像，
+	Dataset\_2 为无背景中药材图像。
+	Dataset\_1 总计 3384 张图像，
+	覆盖 20 个类别，
+	作为本文主要训练与验证来源。
+	Dataset\_2 总计 400 张图像，
+	同样覆盖 20 个类别，
+	主要用于背景变化场景下的鲁棒性对照。
+
+	Dataset\_1 采用分层随机划分，
+	train/val/test 比例固定为 70\%/15\%/15\%，
+	随机种子固定为 42。
+	该策略保证每个类别在三份子集中保持近似比例，
+	减少类别分布漂移对评估的干扰。
+	Dataset\_2 在本章中主要作为独立测试域使用，
+	用于检验模型在背景条件变化时的泛化能力。
+
+	图像预处理遵循统一规范。
+	训练阶段采用随机裁剪、翻转、旋转和颜色扰动，
+	验证与测试阶段采用确定性 resize 与 center crop，
+	并统一使用 ImageNet 归一化参数。
+	上述流程保证了训练阶段有足够数据扰动，
+	同时保证评估阶段指标可复现。
+
+	\section{实验设置}
+
+	实验硬件平台为 Apple M3 Max，
+	使用 PyTorch 的 MPS 后端执行训练。
+	优化器统一采用 AdamW，
+	学习率设为 0.001，
+	batch\_size 设为 32，
+	权重衰减为 $10^{-4}$。
+	主实验默认训练 30 个 epoch，
+	并使用 ImageNet 预训练权重初始化。
+
+	三支决策默认成本设置为
+	$C_{wrong}=10, C_{defer}=2, C_{reject}=2$。
+	阈值在验证集上自动搜索，
+	并在测试集报告 ACCEPT、DEFER、REJECT 三类决策比例与代价。
+	本章所有数字均来自
+	\texttt{runs/experiments.csv}、
+	E06/E07 跨域 JSON、
+	E13 成本敏感 CSV、
+	以及 HITL 日志文件。
+
+	评价指标分为两层。
+	第一层是分类层指标，
+	包括 Val Acc、Test Top1、Test Macro。
+	第二层是三支决策层指标，
+	包括 Accept Rate、Accept Acc、Defer Rate、Expected Cost。
+	这种双层指标设计可以同时回答两个问题：
+	CNN 学到的类别边界是否可靠，
+	以及系统在自动化与风险之间是否平衡。
+
+	\section{分类基线与骨干网络比较}
+
+	表 \ref{tab:baseline-backbones} 给出 E01--E04 的 backbone 对比结果。
+	该表只纳入同一数据域（Dataset\_1）下的主基线实验，
+	用于评价模型结构对分类性能与三支决策行为的影响。
+
+	\begin{table}[htbp]
+		\centering
+		\caption{Dataset\_1 上不同骨干网络的 baseline 结果（\%）}
+		\label{tab:baseline-backbones}
+		\begin{tabular}{lcccccc}
+			\toprule
+			Model & Val Acc & Test Top1 & Test Macro & Accept Rate & Accept Acc & Defer Rate \\
+			\midrule
+			ResNet-18 & 89.36 & 89.37 & 89.88 & 83.87 & 95.02 & 16.13 \\
+			ResNet-50 & 92.37 & 90.70 & 91.02 & 85.96 & 96.47 & 14.04 \\
+			EfficientNet-B0 & 93.17 & 91.27 & 91.24 & 82.73 & 98.62 & 17.27 \\
+			MobileNetV3-Small & 92.57 & 91.08 & 90.59 & 81.40 & 98.37 & 18.60 \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+
+	从闭集分类指标看，
+	E03（EfficientNet-B0）在 Test Top1 和 Test Macro 上均为最优，
+	分别达到 91.27\% 和 91.24\%。
+	从三支决策指标看，
+	E03 的 Accept Acc 达到 98.62\%，
+	说明被自动接受的样本具有很高可靠性。
+	E04 作为轻量结构与 E03 接近，
+	体现出较好的部署潜力。
+	E02 相比 E01 有明显提升，
+	但综合表现仍略低于 E03。
+	如图 \ref{fig:e03-training-curves} 所示，
+	E03 的训练与验证曲线收敛平稳，
+	未出现明显震荡或后期性能塌陷，
+	这也是其被选为后续三支决策主模型的重要原因。
+	因此，后续三支决策分析以 E03 作为核心模型展开。
+
+	\begin{figure}[htbp]
+		\centering
+		\includegraphics[width=0.82\textwidth]{figures/tcm/E03_training_curves.png}
+		\caption{E03 在 Dataset\_1 上的训练与验证曲线}
+		\label{fig:e03-training-curves}
+	\end{figure}
+
+	\section{三支决策结果}
+
+	E03 的最优阈值参数为 $\alpha=0.87$、$\beta=0.05$。
+	在该阈值下，
+	模型闭集 top1 为 91.27\%，
+	Accept Rate 为 82.73\%，
+	Accept Acc 为 98.62\%，
+	Defer Rate 为 17.27\%，
+	Expected Cost 为 0.459。
+	该结果说明系统可以在保持高自动化覆盖率的同时，
+	把自动通过样本的错误率控制在较低水平。
+
+	需要强调的是，
+	CNN 与三支决策在系统中分工不同。
+	CNN 负责学习“属于哪一类”的判别边界，
+	三支决策负责决定“是否立即自动判定”。
+	因此，top1 指标不能替代三支决策指标。
+	在实际部署中，
+	Accept Acc 与 Defer Rate 直接对应风险控制与人工负担，
+	是系统级评价不可缺少的维度。
+	图 \ref{fig:e03-threshold-pareto} 给出了
+	E03 的阈值热力图与 Pareto 曲线。
+	可以看到，
+	低期望代价区域集中在较高 $\alpha$ 与较低 $\beta$ 的组合附近，
+	说明该模型在高置信区域能够较稳定地支持自动接受。
+	图 \ref{fig:e03-accept-confusion} 则展示了 ACCEPT 区域的混淆矩阵，
+	其中大多数类别的自动放行结果都集中在对角线上，
+	与 98.62\% 的 Accept Accuracy 相互印证。
+
+	\begin{figure}[htbp]
+		\centering
+		\begin{minipage}{0.48\textwidth}
+			\centering
+			\includegraphics[width=\linewidth]{figures/tcm/E03_threshold_heatmap.png}
+		\end{minipage}
+		\hfill
+		\begin{minipage}{0.48\textwidth}
+			\centering
+			\includegraphics[width=\linewidth]{figures/tcm/E03_pareto_accept.png}
+		\end{minipage}
+		\caption{E03 的阈值热力图与 Accept Rate--Accept Accuracy Pareto 曲线}
+		\label{fig:e03-threshold-pareto}
+	\end{figure}
+
+	\begin{figure}[htbp]
+		\centering
+		\includegraphics[width=0.74\textwidth]{figures/tcm/E03_confusion_matrix_accept.png}
+		\caption{E03 在 ACCEPT 区域上的混淆矩阵}
+		\label{fig:e03-accept-confusion}
+	\end{figure}
+
+	\section{阈值与成本敏感性分析}
+
+	成本敏感实验（E13）固定
+	$C_{defer}=C_{reject}=1$，
+	扫描 $C_{wrong}/C_{defer}\in\{2,5,10,20,50\}$。
+	实测结果显示，
+	当错误代价比从 2 增长到 50 时，
+	Accept Rate 从 96.99\% 下降到 70.28\%，
+	Accept Accuracy 从 91.30\% 上升到 98.57\%。
+	这说明系统在高错误成本场景下会主动收缩自动判定边界，
+	通过增加 DEFER 来换取更高的自动判定可靠性。
+
+	该现象与三支决策理论一致。
+	当错误代价提高时，
+	最优策略会倾向更保守阈值，
+	使模型只在高置信区域执行 ACCEPT。
+	因此，三支决策不仅是固定阈值规则，
+	更是可被业务成本显式驱动的决策层。
+	图 \ref{fig:e01-cost-sensitivity} 进一步直观展示了这一策略迁移：
+	随着错误代价上升，
+	系统主动压缩自动接受区域，
+	把更多样本转交 DEFER，
+	以换取更高的 ACCEPT 可靠性。
+
+	温度缩放实验（E11）在验证集拟合得到 $T=1.18$。
+	该结果表明当前模型存在可校准空间，
+	后处理校准可作为阈值搜索前的补充步骤，
+	用于提高概率输出与决策阈值之间的一致性。
+
+	\begin{figure}[htbp]
+		\centering
+		\includegraphics[width=0.80\textwidth]{figures/tcm/E01_cost_sensitivity.png}
+		\caption{E01 基线上的成本敏感策略迁移曲线}
+		\label{fig:e01-cost-sensitivity}
+	\end{figure}
+
+	\section{跨域鲁棒性}
+
+	跨域实验用于衡量背景与采集条件变化带来的泛化风险。
+	E06（D1$\rightarrow$D2）结果为：
+	Top1=67.75\%，
+	Accept Acc=85.26\%，
+	Defer Rate=37.25\%。
+	相较同域测试，
+	该结果显示明显性能下降，
+	说明模型对背景域变化敏感。
+
+	E07（D2$\rightarrow$D1）呈现更关键的反直觉现象：
+	Top1=45.48\%，
+	Accept Rate=85.52\%，
+	Accept Acc=49.48\%，
+	Defer Rate=14.48\%。
+	这意味着模型在跨域后“敢接受很多样本”，
+	但被接受样本中只有约一半预测正确，
+	出现了高置信错误接受问题。
+
+	这一结果是本章的重要论证点。
+	若只看 top1，
+	可以判断跨域性能变差；
+	但仅凭 top1 无法揭示“系统仍在大量自动放行错误样本”的风险。
+	Accept Acc 与 Accept Rate 的联合观察
+	比单一 top1 更能暴露跨域部署风险，
+	也更能体现三支决策指标在工程场景中的价值。
+
+	\section{人在回路实验}
+
+	HITL 实验采用 oracle feedback 设定。
+	根据 \texttt{runs/hitl\_log.md} 与
+	\texttt{oracle\_feedback\_summary.json}，
+	本轮从 E01 的 DEFER 样本池实际回灌 85 张样本，
+	并在 E01 最优 checkpoint 基础上续训 5 个 epoch，
+	得到 E14 run。
+
+	E14 与 E01 的顶层指标基本持平。
+	该结果说明在当前已较高收敛的基线上，
+	小规模回灌未带来显著可见提升，
+	但模型性能保持稳定，
+	未出现明显退化。
+	该结论与“高收敛阶段边际收益下降”规律一致。
+
+	从方法学角度看，
+	本实验仍验证了 HITL 闭环的工程可执行性：
+	DEFER 样本筛选、
+	oracle 标签回灌、
+	续训与再评估流程可以稳定打通。
+	后续若在早期训练阶段介入，
+	或扩大域外样本占比与回灌规模，
+	HITL 机制预计会产生更明显收益。
+
+	\section{消融实验与讨论}
+
+	为验证关键设计选择，
+	本文比较 E01 与 E08--E10 的结果。
+	表 \ref{tab:ablation-main} 报告了
+	Test Top1、Accept Acc 与 Defer Rate 三项核心指标。
+
+	\begin{table}[htbp]
+		\centering
+		\caption{消融实验结果对比（\%）}
+		\label{tab:ablation-main}
+		\begin{tabular}{lccc}
+			\toprule
+			Experiment & Test Top1 & Accept Acc & Defer Rate \\
+			\midrule
+			E01 Baseline & 89.37 & 95.02 & 16.13 \\
+			E08 No Augmentation & 89.56 & 96.95 & 19.17 \\
+			E09 Strong Augmentation & 86.91 & 94.27 & 17.27 \\
+			E10 Focal Loss & 86.91 & 98.18 & 27.13 \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+
+	结果显示，
+	无增广（E08）与标准增广（E01）在 top1 上接近，
+	但 E08 的 Defer Rate 更高，
+	说明标准增广在保持覆盖率方面更均衡。
+	强增广（E09）在本数据集上反而拉低分类精度，
+	提示增强强度并非越高越好。
+	Focal Loss（E10）显著提高 Accept Acc，
+	但代价是 Defer Rate 大幅上升，
+	导致自动化覆盖下降。
+	综合闭集精度与系统自动化能力，
+	交叉熵加标准增广仍是更稳健的默认方案。
+
+	\section{本章小结}
+
+	本章基于真实实验结果完成了
+	backbone 对比、
+	三支决策评估、
+	成本敏感分析、
+	跨域鲁棒性分析与 HITL 验证。
+	E03 在同域测试中取得最优综合表现，
+	E13 证明了成本驱动阈值可有效调节风险与覆盖率，
+	E07 则揭示了跨域场景下“高接受率但低接受准确率”的关键风险。
+	这些结果共同表明，
+	将三支决策作为 CNN 之后的决策层是必要且有效的，
+	系统评价应从单一分类精度扩展到覆盖率与风险联合指标。
+
+\end{cuzchapter}
+
+% !TEX root = ../../../cuzthesis_tcm.tex

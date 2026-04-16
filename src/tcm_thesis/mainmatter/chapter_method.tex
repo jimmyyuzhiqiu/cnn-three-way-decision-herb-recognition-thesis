@@ -1,0 +1,274 @@
+\begin{cuzchapter}{方法设计}{chap:tcm-method}
+
+	\section{总体流程}
+
+	本文方法由数据层、模型层和决策层三部分构成。
+	数据层负责审计、划分与预处理，
+	模型层负责学习 20 类中药材分类边界，
+	决策层负责根据置信度与代价输出 ACCEPT、DEFER、REJECT。
+	三层职责分离的目的是降低系统耦合，
+	使分类优化与决策策略可分别分析。
+
+	\begin{figure}[htbp]
+		\centering
+		\begin{tikzpicture}[node distance=1.6cm,>=stealth,thick]
+			\node[draw,rounded corners,align=center,minimum width=3.2cm,minimum height=0.9cm] (data) {数据审计与划分\\Dataset\_1 / Dataset\_2};
+			\node[draw,rounded corners,align=center,minimum width=3.2cm,minimum height=0.9cm,right=of data] (cnn) {CNN 分类模型\\输出类别概率};
+			\node[draw,rounded corners,align=center,minimum width=3.2cm,minimum height=0.9cm,right=of cnn] (twd) {三支决策\\ACCEPT / DEFER / REJECT};
+			\node[draw,rounded corners,align=center,minimum width=3.2cm,minimum height=0.9cm,below=of twd] (oracle) {Oracle Feedback\\标签回灌训练};
+			\draw[->] (data) -- (cnn);
+			\draw[->] (cnn) -- (twd);
+			\draw[->] (twd) -- node[right]{DEFER} (oracle);
+			\draw[->] (oracle.west) -| (cnn.south);
+		\end{tikzpicture}
+		\caption{CNN 与三支决策结合的总体流程}
+		\label{fig:method-flow}
+	\end{figure}
+
+	流程启动后，
+	系统先完成数据审计与类别映射，
+	再生成可复现的 train/val/test 划分清单。
+	随后在训练集上优化 CNN 参数，
+	在验证集上搜索三支决策阈值，
+	最后在测试集与跨域数据上评估。
+	若存在 DEFER 样本回灌需求，
+	则进入 oracle feedback 分支，
+	生成纠错清单并执行增量训练。
+
+	该流程的核心逻辑是：
+	CNN 只回答“更像哪一类”，
+	三支决策回答“是否应该自动采用该预测”。
+	因此，
+	本文方法避免把系统风险控制任务全部压给分类器，
+	而是通过决策层显式建模不确定样本处理方式。
+
+	\section{数据预处理与划分}
+
+	数据输入采用目录式组织。
+	每个一级子目录对应一个药材类别，
+	目录名作为类别标签名。
+	本文实验数据底座来源于公开数据集
+	NB-TCM-CHM\citep{nbtcmchm2024dataset}，
+	并在本地根据背景条件整理为 Dataset\_1 与 Dataset\_2，
+	因此本文关注的是在统一数据来源上的场景重组与决策建模，
+	而非自建原始图像库。
+	系统首先扫描全部图片路径，
+	构建 \texttt{label\_map.json}，
+	包含类别名与索引的双向映射。
+	该映射在训练、评估、推理与图表脚本中保持一致。
+
+	在正式训练前，
+	系统执行数据审计。
+	审计内容包括：
+	每类样本数量统计、
+	坏图检查、
+	空类检查、
+	图像尺寸异常检查。
+	审计结果输出为 CSV/JSON，
+	用于确认数据可用性和类别分布。
+
+	Dataset\_1 采用分层随机划分，
+	比例为 70\%/15\%/15\%，
+	随机种子固定为 42。
+	分层划分策略可保证长尾类别在 val/test 中仍有样本，
+	避免评估阶段出现类别缺失。
+	划分结果保存到 \texttt{splits.json}，
+	并计算哈希写入训练配置，
+	确保后续复现实验可验证“数据是否一致”。
+
+	图像预处理采用在线变换。
+	训练阶段执行：
+	\texttt{RandomResizedCrop(224)}、
+	\texttt{HorizontalFlip}、
+		\texttt{RandomRotation(-15,15)}、
+	\texttt{ColorJitter}、
+	\texttt{Normalize(ImageNet)}。
+	验证与测试阶段执行：
+	\texttt{Resize(256)}、
+	\texttt{CenterCrop(224)}、
+	\texttt{Normalize(ImageNet)}。
+	该策略兼顾训练扰动和评估稳定性。
+
+	\section{CNN 分类模型}
+
+	给定输入图像 $x\in\mathbb{R}^{H\times W\times 3}$，
+	模型输出 logits 向量 $z=f_{\theta}(x)$，
+	概率定义为
+	\begin{equation}
+		p(y=k\mid x)=\frac{\exp(z_k)}{\sum_{j=1}^{K}\exp(z_j)},
+	\end{equation}
+	其中 $K=20$。
+	预测类别定义为
+	\begin{equation}
+		\hat{y}=\arg\max_{k}p(y=k\mid x).
+	\end{equation}
+
+	训练损失采用加权交叉熵。
+	若 $w_k$ 为第 $k$ 类权重，
+	则损失为
+	\begin{equation}
+		\mathcal{L}_{CE}=-\sum_{k=1}^{K}w_k\,\mathbb{I}(y=k)\log p(y=k\mid x).
+	\end{equation}
+	其中 $w_k$ 与训练集类别频次成反比，
+	用于缓解类别不均衡对梯度更新的影响。
+
+	优化器使用 AdamW，
+	学习率设为 $10^{-3}$，
+	权重衰减设为 $10^{-4}$。
+	每个 epoch 记录 train/val 的 loss 与 accuracy，
+	并将最优验证集模型保存为 \texttt{checkpoint\_best.pt}。
+	为支持后续续训，
+	同时保存 \texttt{checkpoint\_last.pt}。
+
+	本文比较四类骨干网络：
+	ResNet-18、ResNet-50、EfficientNet-B0、MobileNetV3-Small。
+	比较目的并非追求绝对最深结构，
+	而是在精度、稳定性和部署成本之间寻找均衡。
+	实验章节将证明 E03（EfficientNet-B0）在本任务上综合表现最佳。
+
+	\section{三支决策规则}
+
+	在得到分类概率后，
+	系统取最大概率
+	\begin{equation}
+		p_{\max}=\max_k p(y=k\mid x),
+	\end{equation}
+	并定义三支决策函数
+	\begin{equation}
+		d(x)=
+		\begin{cases}
+			\text{ACCEPT}, & p_{\max}\geq\alpha,\\
+			\text{REJECT}, & p_{\max}\leq\beta,\\
+			\text{DEFER}, & \beta<p_{\max}<\alpha.
+		\end{cases}
+	\end{equation}
+
+	其中 $\alpha$ 是接受阈值，
+	$\beta$ 是拒绝阈值，
+	并满足 $\alpha>\beta$。
+	ACCEPT 表示系统自动输出类别 $\hat{y}$；
+	DEFER 表示模型不够确定，
+	需进入人工复核或后续流程；
+	REJECT 表示样本不适合在已知类别内贸然判定。
+
+	在本文数据上，
+	最优 run 中 REJECT 样本通常很少，
+	但该动作在框架上仍保留必要性。
+	其意义在于当后续引入更复杂域外样本时，
+	系统可以通过低置信拒绝避免高风险误判。
+
+	三支决策输出后，
+	系统为每个样本记录：
+	真实类别、预测类别、
+	$\,p_{\max}$、Top-3 概率、决策标签。
+	这些逐样本记录构成后续阈值分析、
+	混淆矩阵绘制和 HITL 抽样的统一数据源。
+
+	\section{成本敏感阈值优化}
+
+	阈值不采用手工指定，
+	而是在验证集上通过网格搜索获得。
+	设错误接受代价为 $C_{wrong}$，
+	延迟代价为 $C_{defer}$，
+	拒绝代价为 $C_{reject}$。
+	单样本代价定义为
+	\begin{equation}
+		C(x)=
+		\begin{cases}
+			0, & d(x)=\text{ACCEPT},\hat{y}=y,\\
+			C_{wrong}, & d(x)=\text{ACCEPT},\hat{y}\neq y,\\
+			C_{defer}, & d(x)=\text{DEFER},\\
+			C_{reject}, & d(x)=\text{REJECT}.
+		\end{cases}
+	\end{equation}
+
+	在候选阈值集合上，
+	目标是最小化平均期望代价
+	\begin{equation}
+		\mathbb{E}[C]=\frac{1}{N}\sum_{i=1}^{N}C(x_i).
+	\end{equation}
+	本文默认网格为
+	$\alpha\in[0.50,0.95]$，步长 0.01；
+	$\beta\in[0.05,\alpha-0.05]$，步长 0.01。
+
+	成本敏感分析固定
+	$C_{defer}=C_{reject}=1$，
+	扫描 $C_{wrong}\in\{2,5,10,20,50\}$。
+	该实验用于量化业务风险偏好变化对策略的影响。
+	若错误代价升高，
+	最优策略应降低 Accept Rate、提高 Accept Accuracy。
+	实验章节将给出这一趋势的实证结果。
+
+	除代价最小化外，
+	本文还使用 Pareto 视角分析阈值策略。
+	即同时观察 Accept Rate 与 Accept Accuracy，
+	并通过曲线说明在不同成本偏好下的可行解空间。
+	这使决策规则从“单点最优”扩展为“可解释策略集合”。
+
+	\section{Oracle Feedback 人在回路机制}
+
+	本文 HITL 采用 oracle feedback 设定。
+	对 DEFER 样本，
+	直接使用数据集原始标注作为模拟专家反馈，
+	把正确标签回灌训练。
+	该设定假设反馈标签 100\% 正确，
+	目的在于隔离人为标注噪声，
+	评估 HITL 机制本身的上界收益。
+
+	具体流程如下。
+	第一步，
+	从源 run 的 \texttt{predictions.jsonl} 读取全部 DEFER 样本。
+	第二步，
+	按 $p_{\max}$ 分层抽样，
+	优先覆盖接近接受边界的样本。
+	第三步，
+	生成 \texttt{corrections\_manifest.jsonl}，
+	每条记录包含 image\_path、
+	label\_name、label\_index、
+	pred\_class、p\_max 和来源标识。
+	第四步，
+	从源 checkpoint 继续训练指定 epoch，
+	形成新 run 并重新评估。
+
+	该机制有两个工程约束。
+	一是续训必须生成新 run，
+	不覆盖旧 run，
+	以保证实验可追溯。
+	二是 corrections manifest 必须可复现，
+	抽样规则和数量应写入日志，
+	避免后续论文无法解释数据来源。
+
+	在解释层面，
+	本文明确区分“机制验证”和“部署模拟”。
+	oracle feedback 结果用于验证框架上界，
+	不直接等价于真实专家标注场景。
+	真实部署中可进一步引入多标注者一致性和噪声建模，
+	作为后续扩展方向。
+
+	\section{本章小结}
+
+	本章给出了从数据到决策的完整方法链路。
+	在识别层，
+	CNN 负责学习类别边界并输出概率。
+	在决策层，
+	三支决策通过阈值和代价函数控制自动化风险。
+	在闭环层，
+	oracle feedback 提供了可复现的人在回路增量机制。
+
+	这一设计使系统具备三方面特性。
+	第一，
+	可解释性：
+	每个样本都有明确决策动作和概率依据。
+	第二，
+	可调性：
+	可通过成本参数显式调节策略保守程度。
+	第三，
+	可复现性：
+	关键输入输出均写入 run 目录，
+	便于复核与论文对照。
+
+	下一章将介绍上述方法在工程系统中的具体落地实现。
+
+\end{cuzchapter}
+
+% !TEX root = ../../../cuzthesis_tcm.tex

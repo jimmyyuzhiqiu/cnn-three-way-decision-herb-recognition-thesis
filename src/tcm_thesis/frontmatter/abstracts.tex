@@ -1,0 +1,17 @@
+%---------------------------------------------------------------------------%
+%-                           中文摘要                                      -%
+%---------------------------------------------------------------------------%
+
+\begin{chineseabstract}
+	{中药材图像分类；卷积神经网络；三支决策；拒识分类；人在回路}中药材图像识别在质量核验、教学辅助和药材流通管理中具有实际应用价值。传统闭集分类系统通常对每张图片直接输出单一类别，但在类别相近、拍摄背景变化或样本质量不足时，强行自动判定容易产生高代价误判。针对这一问题，本文基于公开中药材图像数据集整理出有背景与无背景两个实验子集，设计并实现了一套结合卷积神经网络与成本敏感三支决策的中药材图像分类系统。系统首先完成数据审计、分层划分与在线增强，训练 ResNet、EfficientNet 与 MobileNet 等 CNN 骨干网络获得类别概率；随后在验证集上依据误判、延迟和拒识代价自动搜索三支决策阈值 $\alpha$ 与 $\beta$，将推理结果划分为自动接受、人工复核和拒绝判定三类。实验结果表明，EfficientNet-B0 基线在同域测试上取得 91.27\% 的 top1 准确率和 98.62\% 的 Accept Accuracy，表明三支决策能够在维持 82.73\% 自动覆盖率的同时显著降低自动判定风险。成本敏感分析进一步表明，当错误代价比从 2 提高到 50 时，系统会主动降低 Accept Rate 并提升 Accept Accuracy。跨域实验显示，背景差异会显著削弱泛化能力，其中 D2$\rightarrow$D1 的 Accept Accuracy 仅为 49.48\%，揭示了高置信错误接受的部署风险。人在回路实验则验证了 oracle feedback 续训闭环的工程可执行性，并表明在高收敛基线下小规模回灌主要体现为性能稳定而非显著增益。本文工作说明：CNN 负责学习中药材类别边界，三支决策负责决定何时可以自动判定、何时需要人工介入，从而在自动化覆盖率与可靠性之间取得可解释的折中。
+\end{chineseabstract}
+
+%---------------------------------------------------------------------------%
+%-                           英文摘要                                      -%
+%---------------------------------------------------------------------------%
+
+\begin{englishabstract}
+	{Traditional Chinese medicine image classification; convolutional neural network; three-way decision; classification with rejection; human-in-the-loop} Image classification of traditional Chinese medicine materials is useful for quality inspection, teaching support, and circulation management. A conventional closed-set classifier always assigns one label to every input image, which may lead to costly errors when categories are visually similar, backgrounds change, or image quality is limited. This thesis presents a traditional Chinese medicine image classification system based on convolutional neural networks and cost-sensitive three-way decision. Starting from a public Chinese herbal medicine image dataset, the study organizes two local subsets with and without background clutter, trains CNN backbones to produce class probabilities, and then optimizes the thresholds $\alpha$ and $\beta$ on the validation set according to the costs of wrong acceptance, deferral, and rejection. The best same-domain model, EfficientNet-B0, reaches 91.27\% top1 accuracy and 98.62\% accept accuracy while keeping the automatic acceptance rate at 82.73\%. Cost-sensitive experiments show that the decision layer becomes more conservative as the penalty for wrong acceptance increases. Cross-domain evaluation reveals substantial domain-shift risk, especially when a model trained on the no-background subset is transferred back to the background-rich subset. A human-in-the-loop oracle-feedback round confirms that the retraining loop is operational and stable, although small-scale feedback yields limited gains once the baseline has largely converged. The overall design demonstrates that CNNs should learn class boundaries, while three-way decision should control when the system can classify automatically and when human review is required.
+\end{englishabstract}
+
+% !TEX root = ../../../cuzthesis_tcm.tex

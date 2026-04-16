@@ -1,0 +1,16 @@
+\begin{appendices}
+	\section{实验配置与运行命令}
+
+	正式实验配置位于 \texttt{tcm3wd\_system/experiments/}，单实验运行命令如下：
+	\begin{verbatim}
+cd /Users/jimmy/Desktop/梁栋/tcm3wd_system
+scripts/run_one.sh experiments/E01_baseline_d1_r18_e30.yaml
+python scripts/make_figures.py --run runs/<run_id>
+	\end{verbatim}
+
+	\section{人工复核记录}
+
+	HITL 日志位于 \texttt{tcm3wd\_system/runs/hitl\_log.md}。人工复核结果位于对应 run 的 \texttt{human\_review/} 目录。
+\end{appendices}
+
+% !TEX root = ../../../cuzthesis_tcm.tex

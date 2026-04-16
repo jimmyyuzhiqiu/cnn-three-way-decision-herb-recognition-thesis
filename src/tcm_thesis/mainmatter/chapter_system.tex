@@ -1,0 +1,216 @@
+\begin{cuzchapter}{系统实现}{chap:tcm-system}
+
+	\section{系统总体架构}
+
+	本文系统采用 CLI-first 架构。
+	核心原则是训练任务由命令行和脚本驱动，
+	网页界面仅承担结果展示与交互辅助。
+	该架构可避免浏览器刷新或前端状态变化中断长时间训练，
+	并保证 stdout 日志、配置与模型产物完整落盘。
+
+	系统工程目录位于 \texttt{tcm3wd\_system/}，
+	主要包含四个子模块。
+	第一是算法核心包 \texttt{tcm3wd/}，
+	负责数据加载、模型训练、推理和三支决策。
+	第二是实验配置目录 \texttt{experiments/}，
+	用于保存可复现实验 YAML。
+	第三是脚本目录 \texttt{scripts/}，
+	提供 run 启动、汇总、后处理和图表导出。
+	第四是产物目录 \texttt{runs/}，
+	保存每次实验的完整日志与结果。
+
+	在该架构下，
+	论文实验可以被拆分为独立可追溯 run。
+	每个 run 都有唯一目录，
+	包含配置、模型、日志、预测和图表。
+	这种组织方式便于答辩时核对“某个数字来自哪个 run”，
+	也便于在后续补实验时保持历史结果不被覆盖。
+
+	\section{数据管道实现}
+
+	数据管道从目录扫描开始。
+	系统读取数据集根目录一级子文件夹，
+	把文件夹名解析为类别名，
+	并构建类别索引映射。
+	映射结果写入 \texttt{label\_map.json}，
+	作为训练、推理和可视化统一标签源。
+
+	数据审计模块在训练前执行。
+	审计内容包括：
+	每类样本数量统计、
+	坏图检查、
+	空类检查、
+	图像尺寸异常检测。
+	审计结果会写入 CSV 与 JSON，
+	并可直接作为实验记录引用。
+	该步骤可显著降低训练阶段因坏样本导致中断的风险。
+
+	Dataset\_1 的分层划分由固定种子控制。
+	系统按类别比例切分 train、val、test，
+	并把路径清单写入 \texttt{splits.json}。
+	后续所有训练与评估均复用该清单。
+	通过固定 split，
+	可以确保不同 backbone 之间比较公平，
+	避免“数据划分变化”成为隐藏变量。
+
+	在线预处理由 PyTorch transforms 实现。
+	训练阶段采用随机增强，
+	验证与测试阶段使用确定性增强。
+	这种策略既能增加训练数据多样性，
+	又能保证评估指标稳定。
+	由于原图不被改写，
+	数据源可追溯性得到保留。
+
+	\section{训练与评估实现}
+
+	训练入口支持两种方式。
+	第一种是直接调用
+	\texttt{python -m tcm3wd train}。
+	第二种是通过
+	\texttt{scripts/run\_one.sh <yaml>}。
+	后者适合批量实验管理，
+	能够与统一配置文件体系协同。
+
+	训练循环每个 epoch 记录
+	train loss、train acc、val loss、val acc、learning rate。
+	同时把标量写入 TensorBoard event 文件，
+	便于实时观察收敛状态。
+	在验证集上精度最优时，
+	保存 \texttt{checkpoint\_best.pt}；
+	每轮结束后更新 \texttt{checkpoint\_last.pt}。
+
+	评估流程在训练后自动执行。
+	系统在验证集上搜索三支决策阈值，
+	生成 \texttt{thresholds.json}。
+	随后在测试集计算分类层与决策层指标，
+	写入 \texttt{metrics.json}。
+	逐样本推理结果写入 \texttt{predictions.jsonl}，
+	字段包括真实标签、预测标签、最大概率、
+	Top-3 概率和决策动作。
+
+	后处理脚本以 \texttt{predictions.jsonl} 为核心输入。
+	阈值热力图、Pareto 曲线、
+	成本敏感分析和混淆矩阵均由该文件派生。
+	这种“单一事实源”设计减少了口径不一致问题，
+	保证图、表、文字三者来自同一数据基础。
+
+	\section{实验配置与产物规范}
+
+	实验配置采用 YAML。
+	每个实验文件明确描述数据集路径、
+	模型类型、训练轮数、学习率、batch size、
+	是否预训练、是否续训、后处理参数等。
+	run 启动后会把配置副本写入 run 目录，
+	防止外部配置变更影响历史复现。
+
+	为提升可复现性，
+	系统在训练配置中额外记录：
+	Python 版本、
+	PyTorch 与 torchvision 版本、
+	设备信息、
+	Git commit 与 dirty 状态、
+	splits 哈希。
+	这些字段可用于答辩与论文中的实验环境核验。
+
+	标准 run 目录结构如下。
+	\begin{table}[htbp]
+		\centering
+		\caption{实验 run 主要产物}
+		\label{tab:run-artifacts}
+		\begin{tabular}{ll}
+			\toprule
+			文件或目录 & 用途 \\
+			\midrule
+			\texttt{config.yaml} & 完整实验配置与超参数 \\
+			\texttt{train\_config.json} & 复现字段与训练配置快照 \\
+			\texttt{checkpoint\_best.pt} & 验证集最优模型 \\
+			\texttt{checkpoint\_last.pt} & 最后一轮模型状态 \\
+			\texttt{train\_log.csv} & 每轮训练与验证指标 \\
+			\texttt{stdout.log} & 全量终端输出日志 \\
+			\texttt{tb/} & TensorBoard event 文件 \\
+			\texttt{predictions.jsonl} & 逐样本预测与决策明细 \\
+			\texttt{metrics.json} & 汇总指标 \\
+			\texttt{figures/} & 论文图表产物 \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+
+	所有 run 的核心指标最终汇总到
+	\texttt{runs/experiments.csv}。
+	该文件是论文表格填充的主数据源，
+	可直接用于生成 baseline 对比、消融对比和 HITL 对比。
+
+	\section{监控与可视化实现}
+
+	训练监控采用 TensorBoard。
+	本地通过 \texttt{http://localhost:6006} 查看标量曲线，
+	包括 train/loss、train/acc、val/loss、val/acc 和 lr。
+	TensorBoard 的作用是观察过程状态，
+	例如是否收敛、是否出现过拟合或学习率异常。
+
+	结果看板采用 Streamlit。
+	其地址为 \texttt{http://localhost:8501}。
+	看板不承担长训练逻辑，
+	主要用于 run 选择、批量推理、
+	DEFER 样本复核和结果浏览。
+	该分工避免了“网页训练”造成的不稳定性，
+	也与本论文 CLI-first 实验策略一致。
+
+	Docker 主要用于服务层运行而非重训练。
+	通过 \texttt{docker-compose} 可同时启动
+	Streamlit 与 TensorBoard，
+	并挂载宿主机 \texttt{runs/}、\texttt{dataset/} 和 \texttt{inbox/}。
+	这样既保留本地训练性能，
+	又能提供稳定可访问的监控与展示入口。
+
+	\section{脚本协同与复现链路}
+
+	实验执行由脚本链路组织。
+	\texttt{scripts/run\_one.sh} 负责执行单个 YAML，
+	\texttt{scripts/run\_full\_pipeline.sh} 负责批量执行矩阵，
+	\texttt{scripts/summarize.py} 负责更新总表，
+	\texttt{scripts/make\_figures.py} 负责输出论文图，
+	\texttt{scripts/postprocess\_threeway.py} 负责后处理实验。
+
+	HITL 闭环由
+	\texttt{scripts/generate\_hitl\_corrections.py} 实现。
+	脚本读取源 run 的 DEFER 池，
+	按置信区间分层抽样并写入
+	\texttt{corrections\_manifest.jsonl}。
+	随后生成 E14 配置副本并触发续训。
+	日志写入 \texttt{runs/hitl\_log.md}，
+	用于记录抽样规则、样本数量和实验口径。
+
+	整条复现链路可概括为：
+	配置定义 $\rightarrow$ 训练运行 $\rightarrow$ 指标汇总
+	$\rightarrow$ 图表生成 $\rightarrow$ 论文填充。
+	链路中每一步都有文件级产物，
+	可被独立检查与复跑。
+	这保证了论文结论可以追溯到具体 run，
+	而非依赖不可重现的临时结果。
+
+	\section{本章小结}
+
+	本章介绍了本文系统的工程实现。
+	核心特征包括：
+	CLI-first 训练流程、
+	标准化 run 目录规范、
+	可复现配置体系、
+	双看板监控分工、
+	以及脚本化实验链路。
+
+	该实现保证了三点。
+	第一，
+	实验可追溯，
+	每个指标都能定位到原始产物。
+	第二，
+	实验可复现，
+	同一配置可在同环境重复得到一致结果。
+	第三，
+	实验可扩展，
+	新增 backbone、后处理或 HITL 轮次时无需重构主流程。
+	下一章将在该系统基础上给出完整实验结果与分析。
+
+\end{cuzchapter}
+
+% !TEX root = ../../../cuzthesis_tcm.tex
